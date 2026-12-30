@@ -1,2 +1,3 @@
 @echo off
-docker compose -f docker-compose.test.yml down
+docker compose -p go-rest-api-test -f docker-compose.test.yml down -v
+exit /b %errorlevel%

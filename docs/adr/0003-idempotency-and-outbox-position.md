@@ -68,7 +68,7 @@ the event. Consumers must stay idempotent on `event.id`.
   `TestDispatcherPublishesAndStopsOnContext`; `internal/events/kafka_test.go`:
   `TestKafkaPublisherRejectsEmptyBrokers`, `TestKafkaPublisherFailsOnUnreachableBroker`.
 - `internal/events/db_test.go`: `TestDBOutboxEnqueueDequeueMarkPublished`,
-  `TestDBOutboxLenCountsUnpublished` — these skip unless `DATABASE_URL` points at a live Postgres, so
+  `TestDBOutboxLenCountsUnpublished` — these skip unless `TEST_DATABASE_URL` points at a live Postgres, so
   in practice they run in the Docker test job, not on a bare `go test ./...`.
 - Unpinned today: the non-atomicity itself. No test asserts that a failed enqueue after a successful
   create is visible anywhere, because currently it is not.

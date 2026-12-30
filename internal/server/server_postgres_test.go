@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -18,13 +17,11 @@ import (
 	"github.com/kefyusuf/go-rest-api/internal/model"
 	"github.com/kefyusuf/go-rest-api/internal/server"
 	"github.com/kefyusuf/go-rest-api/internal/store"
+	"github.com/kefyusuf/go-rest-api/internal/testsupport"
 )
 
 func TestUsersCRUDFlowWithPostgres(t *testing.T) {
-	databaseURL := os.Getenv("DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("DATABASE_URL not set; skipping PostgreSQL integration test")
-	}
+	databaseURL := testsupport.PostgresURL(t)
 
 	db := openTestDB(t, databaseURL)
 	defer db.Close()
@@ -83,10 +80,7 @@ func TestUsersCRUDFlowWithPostgres(t *testing.T) {
 }
 
 func TestUsersDuplicateEmailWithPostgresReturnsConflict(t *testing.T) {
-	databaseURL := os.Getenv("DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("DATABASE_URL not set; skipping PostgreSQL integration test")
-	}
+	databaseURL := testsupport.PostgresURL(t)
 
 	db := openTestDB(t, databaseURL)
 	defer db.Close()

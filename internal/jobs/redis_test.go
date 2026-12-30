@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"github.com/kefyusuf/go-rest-api/internal/testsupport"
 	"testing"
 	"time"
 
@@ -11,19 +12,7 @@ import (
 )
 
 func jobsRedisClient(t *testing.T) *redis.Client {
-	t.Helper()
-	c := redis.NewClient(&redis.Options{
-		Addr:         "127.0.0.1:6379",
-		DialTimeout:  200 * time.Millisecond,
-		ReadTimeout:  200 * time.Millisecond,
-		WriteTimeout: 200 * time.Millisecond,
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if err := c.Ping(ctx).Err(); err != nil {
-		t.Skipf("redis not reachable, skipping: %v", err)
-	}
-	return c
+	return testsupport.Redis(t, 5)
 }
 
 func TestRedisQueueEnqueueDequeue(t *testing.T) {
@@ -31,7 +20,7 @@ func TestRedisQueueEnqueueDequeue(t *testing.T) {
 	defer client.Close()
 
 	stream := "test-queue-" + time.Now().Format("150405.000000000")
-	defer client.Del(context.Background(), stream)
+	defer client.Del(context.Background(), stream, stream+":delayed")
 
 	q, err := jobs.NewRedisQueue(client, jobs.RedisConfig{
 		Stream:   stream,
@@ -62,6 +51,9 @@ func TestRedisQueueEnqueueDequeue(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a job")
 	}
+	if got.ID != job.ID {
+		t.Fatalf("application ID changed: %s", got.ID)
+	}
 	if got.Type != "welcome_email" {
 		t.Fatalf("expected type welcome_email, got %q", got.Type)
 	}
@@ -72,6 +64,9 @@ func TestRedisQueueEnqueueDequeue(t *testing.T) {
 	if err := q.Ack(ctx, got); err != nil {
 		t.Fatalf("ack: %v", err)
 	}
+	if q.Len() != 0 {
+		t.Fatalf("acknowledged stream history counted as pending: %d", q.Len())
+	}
 }
 
 func TestRedisQueueNackReschedules(t *testing.T) {
@@ -79,7 +74,7 @@ func TestRedisQueueNackReschedules(t *testing.T) {
 	defer client.Close()
 
 	stream := "test-nack-" + time.Now().Format("150405.000000000")
-	defer client.Del(context.Background(), stream)
+	defer client.Del(context.Background(), stream, stream+":delayed")
 
 	q, err := jobs.NewRedisQueue(client, jobs.RedisConfig{
 		Stream:   stream,
@@ -108,22 +103,34 @@ func TestRedisQueueNackReschedules(t *testing.T) {
 		t.Fatalf("dequeue: ok=%v err=%v", ok, err)
 	}
 
+	got.Attempts = 1 // registry increments once per execution
+	start := time.Now()
 	if err := q.Nack(ctx, got, errTest); err != nil {
-		t.Fatalf("nack: %v", err)
+		t.Fatal(err)
 	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		retry, ok, err := q.Dequeue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if time.Since(start) < time.Second {
+			t.Fatal("retry delivered before backoff")
+		}
+		if retry.ID != job.ID || retry.Attempts != 1 {
+			t.Fatalf("retry identity/attempts: %+v", retry)
+		}
+		if err := q.Ack(ctx, retry); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal("retry not delivered")
 
-	// The retried job is a new stream entry. Dequeue should return
-	// it again. The RunAfter is in the future but the stream
-	// adapter reads the entry immediately; for at-least-once
-	// semantics the worker would compare RunAfter before
-	// processing, which is out of scope here.
-	_, ok, err = q.Dequeue(ctx)
-	if err != nil {
-		t.Fatalf("second dequeue: %v", err)
-	}
-	if !ok {
-		t.Fatal("expected the retried job to be re-delivered")
-	}
 }
 
 func TestRedisQueueLen(t *testing.T) {
@@ -131,7 +138,7 @@ func TestRedisQueueLen(t *testing.T) {
 	defer client.Close()
 
 	stream := "test-len-" + time.Now().Format("150405.000000000")
-	defer client.Del(context.Background(), stream)
+	defer client.Del(context.Background(), stream, stream+":delayed")
 
 	q, err := jobs.NewRedisQueue(client, jobs.RedisConfig{
 		Stream:   stream,

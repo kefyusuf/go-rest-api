@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
-	"sync"
 	"time"
 )
 
@@ -18,11 +17,9 @@ type Status struct {
 }
 
 type Manager struct {
-	mu       sync.RWMutex
 	registry *Registry
 	queue    Queue
 	dead     DeadLetter
-	workers  int
 }
 
 func NewManager(registry *Registry, queue Queue, dead DeadLetter) *Manager {
@@ -38,14 +35,15 @@ func (m *Manager) Enqueue(ctx Context, jobType string, payload []byte) error {
 }
 
 func (m *Manager) Status() Status {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.registry.mu.RLock()
+	started, workers := m.registry.started, m.registry.workers
+	m.registry.mu.RUnlock()
 
 	s := Status{
 		Pending:  m.queue.Len(),
 		Handlers: make(map[string]int),
-		Started:  m.registry.started,
-		Workers:  m.workers,
+		Started:  started,
+		Workers:  workers,
 	}
 	if m.dead != nil {
 		entries := m.dead.List()

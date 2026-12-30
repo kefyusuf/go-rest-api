@@ -14,8 +14,15 @@
 go build ./...
 go vet ./...
 make lint        # golangci-lint v2.15.0; gofmt lives in the formatters section
-make test        # full suite; postgres tests need DATABASE_URL
+make test        # unit suite; integration tests opt in via TEST_* URLs
 ```
+
+Integration tests are destructive against their dedicated fixtures. Run only
+against disposable PostgreSQL (database name ending in `_test`) and Redis
+instances; never use application `DATABASE_URL` or `REDIS_URL` here.
+Set `TEST_DATABASE_URL`, `TEST_REDIS_URL` and `REQUIRE_INTEGRATION=1` to
+run the exact combined profile. Redis packages use isolated logical
+databases 1-5. Missing or unreachable dependencies fail the required profile.
 
 Formatting is enforced by the `gofmt` formatter in `.golangci.yml` —
 run `gofmt -w` before committing. On Windows, the worktree is checked

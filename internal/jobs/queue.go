@@ -23,6 +23,7 @@ type Job struct {
 	EnqueuedAt time.Time
 	RunAfter   time.Time
 	LastError  string
+	receipt    string // Redis delivery receipt; never serialized or exposed as Job.ID
 }
 
 type Handler interface {
@@ -39,6 +40,9 @@ type Enqueuer interface {
 	Enqueue(ctx context.Context, jobType string, payload []byte) error
 }
 
+// Dequeue returns (zero,false,nil) when no job is currently eligible.
+// ErrQueueClosed and cancellation stop workers; other errors are retried.
+// Len is outstanding queued work (Redis includes pending receipts); -1 means unknown.
 type Queue interface {
 	Enqueue(ctx context.Context, job Job) error
 	Dequeue(ctx context.Context) (Job, bool, error)
@@ -49,7 +53,7 @@ type Queue interface {
 }
 
 type DeadLetter interface {
-	Add(job Job, lastErr string)
+	Add(job Job, lastErr string) error
 	List() []DeadLetterEntry
 }
 
@@ -61,15 +65,12 @@ type DeadLetterEntry struct {
 
 type memoryQueue struct {
 	mu     sync.Mutex
-	cond   *sync.Cond
 	items  []Job
 	closed bool
 }
 
 func NewMemoryQueue() *memoryQueue {
-	q := &memoryQueue{}
-	q.cond = sync.NewCond(&q.mu)
-	return q
+	return &memoryQueue{}
 }
 
 func (q *memoryQueue) Enqueue(ctx context.Context, job Job) error {
@@ -79,37 +80,27 @@ func (q *memoryQueue) Enqueue(ctx context.Context, job Job) error {
 		return ErrQueueClosed
 	}
 	q.items = append(q.items, job)
-	q.cond.Signal()
 	return nil
 }
 
 func (q *memoryQueue) Dequeue(ctx context.Context) (Job, bool, error) {
-	for {
-		q.mu.Lock()
-		if q.closed {
-			q.mu.Unlock()
-			return Job{}, false, nil
-		}
-		if len(q.items) == 0 {
-			q.cond.Wait()
-			q.mu.Unlock()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Job{}, false, err
+	}
+	if q.closed {
+		return Job{}, false, ErrQueueClosed
+	}
+	now := time.Now()
+	for i, job := range q.items {
+		if job.RunAfter.After(now) {
 			continue
 		}
-		job := q.items[0]
-		q.items = q.items[1:]
-		if job.RunAfter.After(time.Now()) {
-			q.items = append(q.items, job)
-			q.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return Job{}, false, nil
-			case <-time.After(time.Until(job.RunAfter)):
-				continue
-			}
-		}
-		q.mu.Unlock()
+		q.items = append(q.items[:i], q.items[i+1:]...)
 		return job, true, nil
 	}
+	return Job{}, false, nil
 }
 
 func (q *memoryQueue) Ack(ctx context.Context, job Job) error {
@@ -128,7 +119,6 @@ func (q *memoryQueue) Nack(ctx context.Context, job Job, err error) error {
 		return ErrQueueClosed
 	}
 	q.items = append(q.items, job)
-	q.cond.Signal()
 	return nil
 }
 
@@ -145,7 +135,6 @@ func (q *memoryQueue) Close() error {
 		return nil
 	}
 	q.closed = true
-	q.cond.Broadcast()
 	return nil
 }
 

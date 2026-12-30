@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -14,6 +15,9 @@ type Registry struct {
 	dead      DeadLetter
 	logger    *slog.Logger
 	started   bool
+	stopped   bool
+	workers   int
+	cancel    context.CancelFunc
 	startOnce sync.Once
 	stopOnce  sync.Once
 	wg        sync.WaitGroup
@@ -54,16 +58,30 @@ func (r *Registry) Start(ctx context.Context, workers int) {
 		workers = 1
 	}
 	r.startOnce.Do(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.stopped {
+			return
+		}
+		workerCtx, cancel := context.WithCancel(ctx)
+		r.cancel = cancel
 		r.started = true
+		r.workers = workers
 		for i := 0; i < workers; i++ {
 			r.wg.Add(1)
-			go r.workerLoop(ctx, i)
+			go r.workerLoop(workerCtx, i)
 		}
 	})
 }
 
 func (r *Registry) Stop() {
 	r.stopOnce.Do(func() {
+		r.mu.Lock()
+		r.stopped = true
+		if r.cancel != nil {
+			r.cancel()
+		}
+		r.mu.Unlock()
 		_ = r.queue.Close()
 		r.wg.Wait()
 	})
@@ -71,6 +89,12 @@ func (r *Registry) Stop() {
 
 func (r *Registry) workerLoop(ctx context.Context, id int) {
 	defer r.wg.Done()
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.workers--
+		r.started = r.workers > 0
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -80,16 +104,36 @@ func (r *Registry) workerLoop(ctx context.Context, id int) {
 
 		job, ok, err := r.queue.Dequeue(ctx)
 		if err != nil {
+			if errors.Is(err, ErrQueueClosed) || ctx.Err() != nil {
+				return
+			}
 			r.logger.Error("queue dequeue failed",
 				slog.Int("worker", id),
 				slog.String("error", err.Error()))
-			return
+			if !waitForWork(ctx) {
+				return
+			}
+			continue
 		}
 		if !ok {
-			return
+			if !waitForWork(ctx) {
+				return
+			}
+			continue
 		}
 
 		r.runJob(ctx, id, job)
+	}
+}
+
+func waitForWork(ctx context.Context) bool {
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -98,54 +142,39 @@ func (r *Registry) runJob(ctx context.Context, workerID int, job Job) {
 	h, ok := r.handlers[job.Type]
 	r.mu.RUnlock()
 
-	if !ok {
-		r.logger.Warn("job has no registered handler",
-			slog.Int("worker", workerID),
-			slog.String("job_id", job.ID),
-			slog.String("job_type", job.Type))
-		job.Attempts++
-		err := errNoHandler{jobType: job.Type}
-		if job.Attempts > job.MaxRetries {
-			if r.dead != nil {
-				r.dead.Add(job, err.Error())
-			}
-			return
-		}
-		_ = r.queue.Nack(ctx, job, err)
-		return
-	}
-
-	jobCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
 	job.Attempts++
-	err := h.Handle(jobCtx, job)
+	var err error
+	if !ok {
+		err = errNoHandler{jobType: job.Type}
+	} else {
+		jobCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err = h.Handle(jobCtx, job)
+		cancel()
+	}
+	// Use the worker context rather than the possibly expired handler
+	// deadline for settlement; cancellation can leave Redis receipts pending.
 	if err == nil {
-		_ = r.queue.Ack(jobCtx, job)
+		if ackErr := r.queue.Ack(ctx, job); ackErr != nil {
+			r.logger.Error("queue ack failed", "job_id", job.ID, "error", ackErr)
+		}
 		return
 	}
-
-	r.logger.Warn("job failed",
-		slog.Int("worker", workerID),
-		slog.String("job_id", job.ID),
-		slog.String("job_type", job.Type),
-		slog.Int("attempts", job.Attempts),
-		slog.String("error", err.Error()))
-
+	job.LastError = err.Error()
+	r.logger.Warn("job failed", "worker", workerID, "job_id", job.ID, "attempts", job.Attempts, "error", err)
 	if job.Attempts > job.MaxRetries {
 		if r.dead != nil {
-			r.dead.Add(job, err.Error())
+			if deadErr := r.dead.Add(job, err.Error()); deadErr != nil {
+				r.logger.Error("dead-letter write failed; receipt not acknowledged", "job_id", job.ID, "error", deadErr)
+				return
+			}
 		}
-		r.logger.Error("job moved to dead-letter",
-			slog.String("job_id", job.ID),
-			slog.String("job_type", job.Type),
-			slog.Int("attempts", job.Attempts))
+		if ackErr := r.queue.Ack(ctx, job); ackErr != nil {
+			r.logger.Error("terminal ack failed", "job_id", job.ID, "error", ackErr)
+		}
 		return
 	}
-
-	if nerr := r.queue.Nack(jobCtx, job, err); nerr != nil {
-		r.logger.Error("queue nack failed",
-			slog.String("error", nerr.Error()))
+	if nackErr := r.queue.Nack(ctx, job, err); nackErr != nil {
+		r.logger.Error("queue nack failed", "job_id", job.ID, "error", nackErr)
 	}
 }
 

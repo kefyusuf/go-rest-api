@@ -28,27 +28,21 @@ func NewRedisDeadLetter(client *redis.Client) *redisDeadLetter {
 	return &redisDeadLetter{client: client, key: "go-rest-api.jobs.dlq"}
 }
 
-func (d *redisDeadLetter) Add(job Job, lastErr string) {
+func (d *redisDeadLetter) Add(job Job, lastErr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
 	entry := DeadLetterEntry{
 		Job:     job,
 		LastErr: lastErr,
-		At:      job.EnqueuedAt,
+		At:      time.Now(),
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
-		return
+		return err
 	}
-	// RPUSH appends to the tail. We do not LPUSH to a bounded
-	// length here; the caller is expected to trim the list
-	// periodically. Errors are best-effort: a transient
-	// Redis failure means the next dispatcher's list view
-	// will be missing this entry, but the underlying job is
-	// already past the retry budget so the user-visible
-	// behaviour is the same.
-	_ = d.client.RPush(ctx, d.key, data).Err()
+	// Never acknowledge terminal work if this write fails.
+	return d.client.RPush(ctx, d.key, data).Err()
 }
 
 func (d *redisDeadLetter) List() []DeadLetterEntry {

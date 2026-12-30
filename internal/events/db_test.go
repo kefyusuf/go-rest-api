@@ -3,30 +3,18 @@ package events_test
 import (
 	"context"
 	"database/sql"
-	"os"
 	"testing"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/kefyusuf/go-rest-api/internal/events"
+	"github.com/kefyusuf/go-rest-api/internal/testsupport"
 )
-
-// postgresDSN returns a Postgres connection string. The test
-// is skipped when the DATABASE_URL env var is not set, so the
-// suite stays green on machines without a running Postgres.
-func postgresDSN(t *testing.T) string {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set, skipping DBOutbox test")
-	}
-	return dsn
-}
 
 func openDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("pgx", postgresDSN(t))
+	db, err := sql.Open("pgx", testsupport.PostgresURL(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -37,7 +25,7 @@ func openDB(t *testing.T) *sql.DB {
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
-		t.Skipf("postgres not reachable, skipping: %v", err)
+		t.Fatalf("test PostgreSQL unavailable: %v", err)
 	}
 	return db
 }
@@ -47,7 +35,7 @@ func TestDBOutboxEnqueueDequeueMarkPublished(t *testing.T) {
 	defer db.Close()
 
 	box := events.NewDBOutbox(db)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	if err := box.EnsureSchema(ctx); err != nil {
@@ -62,7 +50,7 @@ func TestDBOutboxEnqueueDequeueMarkPublished(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `DELETE FROM events_outbox`); err != nil {
 		t.Fatalf("clear outbox: %v", err)
 	}
-	defer db.ExecContext(ctx, `DELETE FROM events_outbox`)
+	defer db.Exec(`DELETE FROM events_outbox`)
 
 	id := "test-" + time.Now().Format("150405.000000000")
 
@@ -116,7 +104,7 @@ func TestDBOutboxLenCountsUnpublished(t *testing.T) {
 	defer db.Close()
 
 	box := events.NewDBOutbox(db)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := box.EnsureSchema(ctx); err != nil {
 		t.Fatalf("ensure schema: %v", err)
@@ -124,7 +112,7 @@ func TestDBOutboxLenCountsUnpublished(t *testing.T) {
 
 	prefix := "test-len-" + time.Now().Format("150405.000000000")
 	defer func() {
-		_, _ = db.ExecContext(ctx, `DELETE FROM events_outbox WHERE id LIKE $1`, prefix+"%")
+		_, _ = db.Exec(`DELETE FROM events_outbox WHERE id LIKE $1`, prefix+"%")
 	}()
 
 	if err := box.Enqueue(ctx, events.Event{ID: prefix + "-1", Type: "t", OccurredAt: time.Now()}); err != nil {
