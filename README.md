@@ -1,27 +1,26 @@
 # Go REST API Starter
 
 [![CI](https://github.com/kefyusuf/go-rest-api/actions/workflows/ci.yml/badge.svg)](https://github.com/kefyusuf/go-rest-api/actions/workflows/ci.yml)
-![Tag](https://img.shields.io/badge/tag-v1.1.1-3F51B5)
+[![Latest release](https://img.shields.io/github/v/release/kefyusuf/go-rest-api)](https://github.com/kefyusuf/go-rest-api/releases)
 
-A Go REST API built incrementally through 15 layer rows (0–14, each on its own
-branch and pull request). The repository starts as a 200-line `net/http` skeleton and grows,
-layer by layer, into a backend with JWT auth, caching, rate limiting,
-background jobs, an event outbox, Prometheus metrics, CI/CD, and Kubernetes
-manifests. Every layer lands on its own branch with its own pull request,
-its own test suite, and its own entry in the table below.
+A Go REST API built incrementally through 15 layer rows (0-14, each on its own
+historical branch and pull request). It grows from a small `net/http` skeleton
+into a backend with JWT auth, caching, rate limiting, background jobs, an
+event outbox, Prometheus metrics, CI/CD, and deployment manifests.
 
-**Measured (2026-10-15):** 26 `*_test.go` files · 15 layer rows · tags `v1.0.0`, `v1.1.0`, `v1.1.1` ·
-CI: `ci.yml` (test + lint + build), `release.yml` (Docker image on `v*.*.*` tags),
-`dependabot-auto-merge.yml` · [HANDOFF.md](HANDOFF.md) is the session handoff record ·
-[docs/adr/](docs/adr/) holds the three decisions that were previously only inferable from code:
-token rotation, cache failure semantics, and the idempotency/outbox seam.
+**Published release:** [v1.2.0](https://github.com/kefyusuf/go-rest-api/releases/tag/v1.2.0).
+That historical release predates the new evidence gate; it is not retroactively
+qualified by current main. See [CI](https://github.com/kefyusuf/go-rest-api/actions/workflows/ci.yml)
+for commit-specific tests, lint, secrets scan, deployment-schema checks and build artifacts.
 
-**Scope:** every pull request below is authored and merged by one person, gated by CI — test, lint,
-build — across 26 `*_test.go` files; the layer boundaries are recorded in
-[`docs/LAYERS.md`](docs/LAYERS.md). There is no external review and no production traffic. The
-Kubernetes and Helm surface under `deploy/` is therefore documented but unvalidated: no workflow
-runs `helm lint`, `kubeval` or a `kind` cluster, so layer 13 is manifest authoring, not a tested
-deployment.
+**Scope:** production-shaped learning code, not a production-qualified service.
+Main requires a disposable PostgreSQL/Redis integration profile with no skipped
+tests and records evidence by SHA. Helm/Kustomize have static lint, render and
+schema validation; no real Kubernetes cluster, live Kafka or production traffic
+has been qualified. Redis jobs are best-effort with no PEL recovery, and the
+database outbox intentionally permits overlapping delivery and is not atomic
+with the business write. See [operations](docs/OPERATIONS.md), [decisions](docs/adr/)
+and [layer history](docs/LAYERS.md).
 
 The goal is for a reader to learn one production concern at a time without
 losing the working state of the previous one.
@@ -83,10 +82,10 @@ side-by-side diff.
 | 7 | User cache | [`layer/06-performance-cache`](../../tree/layer/06-performance-cache) | [#7](../../pull/7) | `internal/cache` with `MemoryCache` and `RedisCache`, `CachedUserStore` wrapping `GetByID` with read-through + write invalidation, configurable TTL | stable |
 | 8 | API hardening | [`layer/07-api-hardening`](../../tree/layer/07-api-hardening) | [#8](../../pull/8) | Per-IP rate limiting (token bucket, global + auth), opt-in CORS, security headers middleware, `Allow` header on 405 | stable |
 | 9 | Idempotency | [`layer/08-idempotency-consistency`](../../tree/layer/08-idempotency-consistency) | [#9](../../pull/9) | `Idempotency-Key` support on `POST /users` and `POST /auth/register`, replay with `Idempotent-Replay: true`, 409 on same-key-different-body | stable |
-| 10 | Background jobs | [`layer/09-async-processing`](../../tree/layer/09-async-processing) | [#10](../../pull/10) | In-process job queue with worker pool, exponential backoff (1s, 2s, 4s, max 1 min), max-retry, dead-letter list, single-use `RunAfter` semantics | stable |
+| 10 | Background jobs | [`layer/09-async-processing`](../../tree/layer/09-async-processing) | [#10](../../pull/10) | In-process job queue with worker pool, exponential backoff (1s, 2s, 4s, max 1 min), max-retry, dead-letter list, delayed retries; Redis profile best-effort | teaching profile |
 | 11 | Event publishing | [`layer/10-event-driven`](../../tree/layer/10-event-driven) | [#11](../../pull/11) | Outbox + dispatcher + `Publisher` interface, `user.created` event published with key=user id, Kafka is a drop-in adapter | stable |
 | 12 | CI/CD | [`layer/11-delivery-platform`](../../tree/layer/11-delivery-platform) | [#12](../../pull/12) | `.github/workflows/{ci,release,dependabot-auto-merge}.yml`, `Makefile` mirroring CI, `golangci.yml` curated ruleset, Dependabot config | stable |
-| 13 | K8s + Helm | [`layer/12-k8s-cloud`](../../tree/layer/12-k8s-cloud) | [#13](../../pull/13) | `deploy/k8s/` Kustomize bundle (Namespace, ConfigMap, Secret, Deployment with `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]`, Service, HPA, Ingress + NetworkPolicy, PDB, ServiceMonitor) and `deploy/helm/go-rest-api/` Helm chart | stable |
+| 13 | K8s + Helm | [`layer/12-k8s-cloud`](../../tree/layer/12-k8s-cloud) | [#13](../../pull/13) | `deploy/k8s/` Kustomize bundle (Namespace, ConfigMap, Secret, Deployment with `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]`, Service, HPA, Ingress + NetworkPolicy, PDB, ServiceMonitor) and `deploy/helm/go-rest-api/` Helm chart | static validation only |
 | 14 | Users CRUD auth | [`layer/14-users-crud-auth`](../../tree/layer/14-users-crud-auth) | [#30](../../pull/30) | All `/users` endpoints require a valid access token; anonymous enumeration and modification closed | stable |
 
 Every layer in the table is already merged into `main`. The per-layer

@@ -12,11 +12,13 @@ resources:
   - 40-poddisruptionbudget.yaml
   - 50-servicemonitor.yaml
 
-commonLabels:
-  app.kubernetes.io/name: go-rest-api
-  app.kubernetes.io/part-of: go-rest-api
+labels:
+  - pairs:
+      app.kubernetes.io/name: go-rest-api
+      app.kubernetes.io/part-of: go-rest-api
+    includeSelectors: true
 
 images:
-  - name: go-rest-api
-    newName: ghcr.io/your-org/go-rest-api
-    newTag: v0.1.0
+  - name: ghcr.io/kefyusuf/go-rest-api/api
+    newName: ghcr.io/kefyusuf/go-rest-api/api
+    newTag: "1.2.0"

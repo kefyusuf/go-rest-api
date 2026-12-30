@@ -31,12 +31,15 @@ cp deploy/k8s/11-secret.yaml.example deploy/k8s/11-secret.yaml
 kubectl apply -f deploy/k8s/11-secret.yaml
 ```
 
+Create the namespace first; the bundle references an existing Secret. The ServiceMonitor
+requires the Prometheus Operator CRD. See [verification and scope](../../docs/DEPLOYMENT-VERIFICATION.md).
+
 The Deployment reads `JWT_SECRET`, `DATABASE_URL` and `REDIS_URL`
 from that one secret via `envFrom`.
 
 Override the image tag in `kustomization.yaml` (`images[].newTag`)
-to point at the release you want. The default `v0.1.0` is a
-placeholder; CI builds `ghcr.io/your-org/go-rest-api:<version>`
+to point at the release you want. The sample uses historical release 1.2.0;
+CI builds `ghcr.io/kefyusuf/go-rest-api/api:<version>`
 from the `release.yml` workflow.
 
 `NetworkPolicy` follows the principle of least privilege: the pod

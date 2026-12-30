@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   packages: write
+  actions: read
 
 env:
   REGISTRY_IMAGE: ${{ github.repository }}/api
@@ -19,6 +20,20 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: verify exact tagged commit CI and integration evidence
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          ci_url=$(python3 scripts/verify_release.py "$GITHUB_REPOSITORY" "$sha")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "url=$ci_url" >> "$GITHUB_OUTPUT"
 
       # On a tag push the image gets the semantic version and :latest,
       # and the annotated tag message becomes the GitHub release notes.
@@ -28,15 +43,16 @@ jobs:
         id: version
         run: |
           IMAGE="ghcr.io/${REGISTRY_IMAGE}"
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "tag" ]]; then
             {
               echo "tags<<EOF"
               echo "${IMAGE}:${GITHUB_REF#refs/tags/v}"
               echo "${IMAGE}:latest"
               echo "EOF"
-              echo "notes<<EOF"
+              delimiter=$(openssl rand -hex 16)
+              echo "notes<<$delimiter"
               git tag -l --format='%(contents)' "${GITHUB_REF#refs/tags/}"
-              echo "EOF"
+              echo "$delimiter"
             } >> "$GITHUB_OUTPUT"
           else
             {
@@ -58,6 +74,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: build and push
+        id: image
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -67,7 +84,12 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: create the GitHub release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: softprops/action-gh-release@v3
         with:
-          body: ${{ steps.version.outputs.notes }}
+          body: |
+            ${{ steps.version.outputs.notes }}
+
+            Verified commit: `${{ steps.evidence.outputs.sha }}`
+            CI evidence: ${{ steps.evidence.outputs.url }}
+            Image digest: `ghcr.io/${{ env.REGISTRY_IMAGE }}@${{ steps.image.outputs.digest }}`
