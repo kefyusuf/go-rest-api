@@ -24,11 +24,15 @@ that gets said out loud.
 
 **Events** (`internal/events/`):
 - When a database is configured, `cmd/api/main.go:316-330` wires `DBOutbox` — a real `events_outbox`
-  table. The dispatcher dequeues with `FOR UPDATE SKIP LOCKED` (`outbox.go:270`) so concurrent
-  dispatchers cannot claim the same row, publishes, then deletes the row in `MarkPublished` (`:304`).
-  A publish failure leaves the row in place for the next attempt, and Kafka is published synchronously
-  with `RequireAll` acks (`kafka.go:50,66`). **Delivery is at-least-once.** Without a database the
-  in-memory outbox is used and a failed publish drops the event (`outbox.go:100`, dispatcher `:165`).
+  table (schema initialization currently falls back to memory on error). The short read transaction
+  uses `FOR UPDATE SKIP LOCKED` but commits before calling the broker. This intentionally does not
+  establish exclusive ownership: two replicas can publish the same pending event. A successful
+  publish is followed by deletion; failure to publish or acknowledge leaves the row for retry.
+  The dispatcher polls idle queues and retries store/broker errors at a bounded interval until
+  canceled or closed; persistent failures require operator intervention. Kafka is synchronous
+  with `RequireAll` acks. For valid, successfully enqueued database events this is retryable
+  at-least-once delivery, assuming the store and broker recover. In-memory delivery is development-only
+  and drops an event on publish failure. Corrupt persisted payloads are discarded and logged.
 - The business write and the event row are **not** in one transaction: `handler/user.go:115` calls
   `h.outbox.Enqueue(...)` after `store.Create` has already committed, and discards the error (`_ =`).
 
@@ -38,8 +42,8 @@ Retrying a create with the same `Idempotency-Key` replays the original response 
 second row, and reusing that key with a different body is a 409 rather than a guess. Idempotency records
 expire after 24 hours and the middleware lets the request through if the record store is unhealthy, so
 duplicate protection can lapse exactly when Redis is down. Events go through a Postgres-backed outbox
-claimed with `FOR UPDATE SKIP LOCKED`, published with all acks, and deleted only after success, which
-makes delivery at-least-once. It is not a transactional outbox: the user row commits first and the event
+read with a short `FOR UPDATE SKIP LOCKED` transaction, published with all acks and deleted
+after success. Overlapping delivery is intentional; retries use the same event ID. It is not a transactional outbox: the user row commits first and the event
 is inserted afterwards in a separate statement whose error is ignored, so a crash between the two loses
 the event. Consumers must stay idempotent on `event.id`.
 
