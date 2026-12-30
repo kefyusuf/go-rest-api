@@ -163,7 +163,11 @@ func main() {
 	dispatcher := events.NewDispatcher(outbox, publisher, logger)
 	dispatcherCtx, cancelDispatcher := context.WithCancel(context.Background())
 	defer cancelDispatcher()
-	go dispatcher.Run(dispatcherCtx)
+	dispatcherDone := make(chan struct{})
+	go func() {
+		defer close(dispatcherDone)
+		dispatcher.Run(dispatcherCtx)
+	}()
 
 	// Job queue and registry must be available before server.New so that the
 	// auth handler enqueues welcome_email jobs through the standard defaults.
@@ -273,6 +277,7 @@ func main() {
 	jobReg.Stop()
 	cancelDispatcher()
 	_ = outbox.Close()
+	<-dispatcherDone
 	if kafkaClose != nil {
 		_ = kafkaClose()
 	} else {
@@ -302,9 +307,9 @@ func buildUserStore(cfg config.Config, logger *slog.Logger) (store.UserStore, *s
 
 // buildOutbox returns a database-backed outbox when DATABASE_URL is
 // set, and the in-memory outbox when it is not. The DBOutbox is
-// durable (events survive a process restart) and multi-replica
-// safe (FOR UPDATE SKIP LOCKED prevents two dispatchers from
-// picking the same row). The closer here is a no-op because the
+// durable (pending events survive a process restart); replicas
+// may overlap delivery because the row lock ends before publish.
+// Consumers must deduplicate by event ID. The closer is a no-op because the
 // caller owns the *sql.DB.
 func buildOutbox(db *sql.DB, logger *slog.Logger) (events.Outbox, func(), error) {
 	if db == nil {

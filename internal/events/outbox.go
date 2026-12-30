@@ -12,8 +12,8 @@
 //     not shared across replicas. Use it for single-instance
 //     development.
 //   - DBOutbox (db.go): a database-backed outbox. Survives a
-//     process restart and is safe across replicas. This is the
-//     production swap.
+//     process restart; replicas can overlap deliveries. Consumers
+//     must deduplicate by event ID.
 package events
 
 import (
@@ -34,6 +34,9 @@ var ErrOutboxClosed = errors.New("outbox is closed")
 // Outbox is the contract every outbox implementation must satisfy.
 // The HTTP handler and the dispatcher talk to this interface so
 // callers can swap the backing store without changing either side.
+// Dequeue returns ok=false with nil error when idle; ErrOutboxClosed
+// or context cancellation ends dispatch. Other errors are retried at
+// a bounded interval (including persistent errors, which are logged).
 type Outbox interface {
 	Enqueue(ctx context.Context, e Event) error
 	Dequeue(ctx context.Context) (Event, bool, error)
@@ -89,12 +92,22 @@ func (o *inMemoryOutbox) Enqueue(ctx context.Context, e Event) error {
 
 func (o *inMemoryOutbox) Dequeue(ctx context.Context) (Event, bool, error) {
 	o.mu.Lock()
-	for len(o.queue) == 0 && !o.closed {
+	stop := context.AfterFunc(ctx, func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.cond.Broadcast()
+	})
+	defer stop()
+	for len(o.queue) == 0 && !o.closed && ctx.Err() == nil {
 		o.cond.Wait()
+	}
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return Event{}, false, err
 	}
 	if len(o.queue) == 0 {
 		o.mu.Unlock()
-		return Event{}, false, nil
+		return Event{}, false, ErrOutboxClosed
 	}
 	e := o.queue[0]
 	o.queue = o.queue[1:]
@@ -146,14 +159,20 @@ func (d *Dispatcher) Run(ctx context.Context) {
 
 		e, ok, err := d.outbox.Dequeue(ctx)
 		if err != nil {
-			if errors.Is(err, ErrOutboxClosed) {
+			if errors.Is(err, ErrOutboxClosed) || ctx.Err() != nil {
 				return
 			}
 			d.logger.Error("outbox dequeue failed", slog.String("error", err.Error()))
-			return
+			if !waitForPoll(ctx) {
+				return
+			}
+			continue
 		}
 		if !ok {
-			return
+			if !waitForPoll(ctx) {
+				return
+			}
+			continue
 		}
 
 		e.PublishedAt = time.Now()
@@ -162,11 +181,29 @@ func (d *Dispatcher) Run(ctx context.Context) {
 				slog.String("id", e.ID),
 				slog.String("type", e.Type),
 				slog.String("error", perr.Error()))
+			if !waitForPoll(ctx) {
+				return
+			}
 			continue
 		}
 		if merr := d.outbox.MarkPublished(ctx, e); merr != nil {
 			d.logger.Error("outbox mark-published failed", slog.String("error", merr.Error()))
+			if !waitForPoll(ctx) {
+				return
+			}
 		}
+	}
+}
+
+// A fixed polling/retry interval avoids a hot loop on idle or failing stores.
+func waitForPoll(ctx context.Context) bool {
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -182,9 +219,10 @@ func newID() string {
 
 // DBOutbox keeps events in a single events_outbox table. Each
 // Enqueue inserts a row; each Dequeue selects the oldest
-// unpublished row and locks it with FOR UPDATE SKIP LOCKED so
-// concurrent dispatchers do not pick the same row. MarkPublished
-// deletes the row.
+// unpublished row using FOR UPDATE SKIP LOCKED only during the
+// read transaction. This is not an exclusive delivery claim: the
+// lock is released before publish, so replicas can overlap.
+// MarkPublished deletes the row after successful publish.
 //
 // Schema (created by the migration in db.go):
 //
@@ -285,15 +323,10 @@ func (o *DBOutbox) Dequeue(ctx context.Context) (Event, bool, error) {
 		return Event{}, false, fmt.Errorf("decode outbox entry: %w", err)
 	}
 
-	// Hold the lock in a separate connection until publish
-	// succeeds. For simplicity, we hand the Event back to the
-	// dispatcher and rely on the row to be published and then
-	// deleted by MarkPublished. The lock is released as soon as
-	// the transaction is closed; concurrent dispatchers will
-	// skip the locked row (SKIP LOCKED) and pick the next one.
-	// This is at-least-once in the common case; a crash between
-	// Dequeue and MarkPublished leaves the row unpublished and
-	// the next dispatcher will pick it up.
+	// Release the short read transaction before invoking the broker.
+	// Until MarkPublished deletes the row, another dispatcher may
+	// publish the same event concurrently or after a crash. The
+	// stable ID is the consumer's deduplication key.
 	if err := tx.Commit(); err != nil {
 		return Event{}, false, err
 	}
