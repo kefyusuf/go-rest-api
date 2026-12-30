@@ -11,14 +11,16 @@
 
 `.github/workflows/` carries three pipelines:
 
-- `ci.yml` runs on every push to `main` and on every pull request.
-  Three jobs run in sequence: `test` (go build, go vet, `go test -race`
-  with a Postgres service container, coverage summary), `lint`
-  (golangci-lint with the curated ruleset in `.golangci.yml`), and
-  `build` (final binary, uploaded as a build artifact).
-- `release.yml` runs on `v*.*.*` tags and on manual dispatch. It
-  builds a multi-stage Docker image and pushes it to GHCR with the
-  tag as the version and `latest` for dispatch from `main`.
+- `ci.yml` runs on pushes to main and pull requests: build/vet/race tests
+  with required disposable PostgreSQL and Redis, coverage, lint,
+  full-history gitleaks, Helm/Kustomize render/schema validation and binary build.
+  Test results and a pass/fail/skip report are attached by tested SHA.
+- `release.yml` publishes tagged images only after the exact tag commit has
+  successful main-push CI, all required jobs, and matching integration evidence
+  with zero skips. Wait for CI before tagging; if artifacts have expired or CI is
+  incomplete, the release fails closed. Re-run all CI jobs and retry the release
+  rather than bypassing the gate. Manual dispatch builds only, even on a tag.
+  Release notes link the tested commit, CI run and immutable image digest.
 - `dependabot-auto-merge.yml` auto-merges Dependabot PRs for
   patch and minor updates so the project stays current without
   manual review on routine bumps.
@@ -59,7 +61,8 @@ HorizontalPodAutoscaler (2-10 replicas on CPU and memory), an
 Ingress with cert-manager, a NetworkPolicy (default-deny with
 allow-rules for the ingress controller and the data pods plus
 DNS), a PodDisruptionBudget, and a ServiceMonitor for Prometheus.
-See `deploy/k8s/README.md` for the per-file inventory and the
+See [deployment verification](DEPLOYMENT-VERIFICATION.md) for static checks and
+the optional clean-cluster qualification. See `deploy/k8s/README.md` for the per-file inventory and the
 override pattern.
 
 `deploy/helm/go-rest-api/` carries the same set of resources as a
@@ -78,7 +81,7 @@ Production checklist:
   real connection strings, including `?sslmode=require` for
   Postgres and `rediss://` for Redis when TLS is in use
 - Pin the image tag in `kustomization.yaml` to a release version;
-  the default `v0.1.0` is a placeholder
+  the sample uses the historical 1.2.0 image; override with the tested digest for actual deployment
 - Apply the NetworkPolicy before exposing the service publicly;
   until then the cluster default (allow-all) applies
 - Run a Postgres operator (e.g. CloudNativePG) and a Redis operator

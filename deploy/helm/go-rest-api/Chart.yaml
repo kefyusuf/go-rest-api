@@ -2,8 +2,8 @@ apiVersion: v2
 name: go-rest-api
 description: A clean beginner-friendly Go REST API starter
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "1.2.0"
 keywords:
   - go
   - rest
@@ -11,6 +11,6 @@ keywords:
   - starter
 maintainers:
   - name: go-rest-api maintainers
-home: https://github.com/your-org/go-rest-api
+home: https://github.com/kefyusuf/go-rest-api
 sources:
-  - https://github.com/your-org/go-rest-api
+  - https://github.com/kefyusuf/go-rest-api

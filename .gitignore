@@ -15,3 +15,5 @@ deploy/k8s/11-secret.yaml
 test-results.jsonl
 test-evidence.json
 coverage.out
+
+__pycache__/

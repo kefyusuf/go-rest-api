@@ -26,15 +26,17 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: go-rest-api
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
-        seccompProfile: RuntimeDefault
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: api
-          image: ghcr.io/your-org/go-rest-api:latest
+          image: ghcr.io/kefyusuf/go-rest-api/api:1.2.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
