@@ -10,3 +10,8 @@ deploy/k8s/11-secret.yaml
 
 # Local security-scanner session state
 .mimosa/
+
+# Local verification artifacts
+test-results.jsonl
+test-evidence.json
+coverage.out

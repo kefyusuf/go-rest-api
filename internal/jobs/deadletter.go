@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"sync"
+	"time"
 )
 
 type memoryDeadLetter struct {
@@ -13,14 +14,15 @@ func NewMemoryDeadLetter() *memoryDeadLetter {
 	return &memoryDeadLetter{}
 }
 
-func (d *memoryDeadLetter) Add(job Job, lastErr string) {
+func (d *memoryDeadLetter) Add(job Job, lastErr string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.entries = append(d.entries, DeadLetterEntry{
 		Job:     job,
 		LastErr: lastErr,
-		At:      job.EnqueuedAt,
+		At:      time.Now(),
 	})
+	return nil
 }
 
 func (d *memoryDeadLetter) List() []DeadLetterEntry {

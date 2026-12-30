@@ -398,8 +398,8 @@ first request after restart always runs.
 ships with:
 
 - A `Queue` interface and an in-memory implementation backed by a
-  slice and a condition variable. The in-memory queue honours
-  per-job `RunAfter` for retry backoff.
+  slice; workers poll for eligible jobs at a bounded interval. A
+  delayed job cannot block a later ready job.
 - A `Registry` that owns a worker pool. Each job runs with a
   30s timeout; failed jobs are retried with exponential backoff
   (1s, 2s, 4s, ... capped at 1 minute) up to `MaxRetries` times
@@ -407,10 +407,22 @@ ships with:
 - A `DeadLetter` interface and an in-memory implementation. The
   list is process-local; an instance restart drops it.
 
-Production wiring would replace the in-memory queue with RabbitMQ
-or another broker and the dead-letter list with a shared store.
-Both keep the same `Handler` interface, so handlers do not need
-to change.
+When `REDIS_URL` is configured, Redis 7+ standalone uses a stream,
+one consumer group and a delayed sorted set. The application job ID is
+stable, separate from its private delivery receipt; attempts increment
+once per actual handler invocation. Retry persistence precedes acknowledgement
+in a Redis script; a failed retry write leaves the original receipt pending.
+Terminal jobs are acknowledged only after successful dead-letter storage.
+
+**Best effort, not at-least-once:** pending-entry recovery is not implemented.
+A failed acknowledgement, crash, cancellation or failed DLQ write may
+leave a receipt stranded in the PEL; inspect XPENDING and recover manually
+without repeating irreversible side effects blindly. Redis scripting serializes
+operations but does not roll back writes on errors. This profile does not
+qualify Redis Cluster, failover, persistence configuration or exactly-once.
+Queue depth counts unread and pending receipts plus delayed jobs, not
+acknowledged history; -1 means unavailable/unknown. The in-memory queue
+is non-durable and its depth counts queued jobs, not active handlers.
 
 The starter ships a single mock job, `welcome_email`, that simply
 logs that it ran. Real handlers can be added by calling
@@ -652,9 +664,11 @@ Unix-like environments:
 sh scripts/test-db-up.sh
 ```
 
-Then run the tests:
+Then run the tests (or use `scripts/run-postgres-tests.sh` / `.bat` to run both integration services):
 
 ```bash
-set "DATABASE_URL=postgres://postgres:postgres@localhost:5433/go_lang_test?sslmode=disable"
-go test ./...
+set "TEST_DATABASE_URL=postgres://postgres:postgres@localhost:15433/go_lang_test?sslmode=disable"
+set "TEST_REDIS_URL=redis://localhost:16379/0"
+set "REQUIRE_INTEGRATION=1"
+go test -count=1 ./...
 ```

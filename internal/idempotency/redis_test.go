@@ -2,6 +2,7 @@ package idempotency_test
 
 import (
 	"context"
+	"github.com/kefyusuf/go-rest-api/internal/testsupport"
 	"testing"
 	"time"
 
@@ -11,19 +12,7 @@ import (
 )
 
 func idempotencyRedisClient(t *testing.T) *redis.Client {
-	t.Helper()
-	c := redis.NewClient(&redis.Options{
-		Addr:         "127.0.0.1:6379",
-		DialTimeout:  200 * time.Millisecond,
-		ReadTimeout:  200 * time.Millisecond,
-		WriteTimeout: 200 * time.Millisecond,
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if err := c.Ping(ctx).Err(); err != nil {
-		t.Skipf("redis not reachable, skipping: %v", err)
-	}
-	return c
+	return testsupport.Redis(t, 3)
 }
 
 func TestRedisStoreRoundTrip(t *testing.T) {

@@ -5,29 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
-
 	"github.com/kefyusuf/go-rest-api/internal/jobs"
 )
 
-func deadLetterRedisClient(t *testing.T) *redis.Client {
-	t.Helper()
-	c := redis.NewClient(&redis.Options{
-		Addr:         "127.0.0.1:6379",
-		DialTimeout:  200 * time.Millisecond,
-		ReadTimeout:  200 * time.Millisecond,
-		WriteTimeout: 200 * time.Millisecond,
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if err := c.Ping(ctx).Err(); err != nil {
-		t.Skipf("redis not reachable, skipping: %v", err)
-	}
-	return c
-}
-
 func TestRedisDeadLetterAddAndList(t *testing.T) {
-	client := deadLetterRedisClient(t)
+	client := jobsRedisClient(t)
 	defer client.Close()
 
 	// Wipe the list so each test starts clean. The list key is
@@ -58,7 +40,7 @@ func TestRedisDeadLetterAddAndList(t *testing.T) {
 }
 
 func TestRedisDeadLetterEmptyList(t *testing.T) {
-	client := deadLetterRedisClient(t)
+	client := jobsRedisClient(t)
 	defer client.Close()
 
 	ctx := context.Background()
@@ -75,7 +57,7 @@ func TestRedisDeadLetterEmptyList(t *testing.T) {
 }
 
 func TestRedisDeadLetterSkipCorruptEntry(t *testing.T) {
-	client := deadLetterRedisClient(t)
+	client := jobsRedisClient(t)
 	defer client.Close()
 
 	ctx := context.Background()

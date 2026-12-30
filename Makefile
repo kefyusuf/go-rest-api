@@ -25,8 +25,12 @@ test-race: ## run tests with the race detector
 
 .PHONY: test-postgres
 test-postgres: ## run tests with the postgres integration enabled
-	@test -n "$$DATABASE_URL" || (echo "DATABASE_URL is required"; exit 1)
+	@test -n "$$TEST_DATABASE_URL" || (echo "TEST_DATABASE_URL is required"; exit 1)
 	$(GO) test -count=1 $(PKG)
+
+.PHONY: test-integration
+test-integration: ## require both disposable integration services
+	REQUIRE_INTEGRATION=1 $(GO) test -count=1 $(PKG)
 
 .PHONY: cover
 cover: ## run tests and write coverage.out
